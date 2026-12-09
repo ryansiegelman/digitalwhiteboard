@@ -123,7 +123,7 @@ async function findConsecutiveZeros(date, meal) {
       const a = row.administrationData || {};
       for (const k of ['1', '2', '3']) {
         const st = a[k] && a[k].report_status;
-        dogs[id].all[d + '|' + k] = st && st !== 'N/A' ? st : 'NA';
+        dogs[id].all[d + '|' + k] = st && st !== 'N/A' ? st : 'N/A';
         if (st && st !== 'N/A') dogs[id].meals[d + '|' + k] = st; // blank / N/A skipped, does not break a streak
       }
     }
@@ -145,7 +145,7 @@ async function findConsecutiveZeros(date, meal) {
         run: keys.slice(j, i + 1).map(k => { const [d, s] = k.split('|'); return niceDate(d, true) + ': ' + LABEL[s]; }),
         days: [...new Set(keys.slice(j, i + 1).map(k => k.split('|')[0]))].map(d => ({
           day: niceDate(d, true),
-          meals: ['1', '2', '3'].map(s => LABEL[s] + ': ' + (dog.all[d + '|' + s] || 'NA'))
+          meals: ['1', '2', '3'].map(s => LABEL[s] + ': ' + (dog.all[d + '|' + s] || 'N/A'))
         }))
       });
     }
