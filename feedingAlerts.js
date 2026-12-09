@@ -115,6 +115,7 @@ async function findConsecutiveZeros(date, meal) {
           name: String(row.animal_name || '').trim() + ' ' + String(row.owner_last_name || '').trim(),
           breed: String(row.breed || '').trim(),
           meals: {},
+          all: {},
           board: false
         };
       }
@@ -122,6 +123,7 @@ async function findConsecutiveZeros(date, meal) {
       const a = row.administrationData || {};
       for (const k of ['1', '2', '3']) {
         const st = a[k] && a[k].report_status;
+        dogs[id].all[d + '|' + k] = st && st !== 'N/A' ? st : 'NA';
         if (st && st !== 'N/A') dogs[id].meals[d + '|' + k] = st; // blank / N/A skipped, does not break a streak
       }
     }
@@ -140,7 +142,11 @@ async function findConsecutiveZeros(date, meal) {
       zeros.push({
         dog: dog.name,
         breed: dog.breed,
-        run: keys.slice(j, i + 1).map(k => { const [d, s] = k.split('|'); return niceDate(d, true) + ': ' + LABEL[s]; })
+        run: keys.slice(j, i + 1).map(k => { const [d, s] = k.split('|'); return niceDate(d, true) + ': ' + LABEL[s]; }),
+        days: [...new Set(keys.slice(j, i + 1).map(k => k.split('|')[0]))].map(d => ({
+          day: niceDate(d, true),
+          meals: ['1', '2', '3'].map(s => LABEL[s] + ': ' + (dog.all[d + '|' + s] || 'NA'))
+        }))
       });
     }
   }
@@ -149,15 +155,20 @@ async function findConsecutiveZeros(date, meal) {
 
 function buildEmail(date, zeros) {
   const blocks = zeros.map(z =>
-    z.dog + '\n' + z.breed + '\n\n' + z.run.map(r => r + '\n0%').join('\n\n')
+    z.dog + '\n' + z.breed + '\n\n' + z.days.map(d => d.day + ':\n' + d.meals.join('\n')).join('\n\n')
   );
-  return { subject: 'Feeding Alert: ' + niceDate(date, false), text: blocks.join('\n\n\n') };
+  const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = '<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.4">' + zeros.map(z =>
+    '<p>' + esc(z.dog) + '<br>' + esc(z.breed) + '</p>' +
+    z.days.map(d => '<p><b>' + esc(d.day) + ':</b><br>' + d.meals.map(esc).join('<br>') + '</p>').join('')
+  ).join('<br>') + '</div>';
+  return { subject: 'Feeding Alert: ' + niceDate(date, false), text: blocks.join('\n\n\n'), html };
 }
 
-async function sendEmail(subject, text) {
+async function sendEmail(subject, text, html) {
   const key = process.env.RESEND_API_KEY;
   if (!key) throw new Error('RESEND_API_KEY not set');
-  await axios.post('https://api.resend.com/emails', { from: FROM, to: [TO], subject, text }, {
+  await axios.post('https://api.resend.com/emails', Object.assign({ from: FROM, to: [TO], subject, text }, html ? { html } : {}), {
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }
   });
 }
@@ -165,7 +176,7 @@ async function sendEmail(subject, text) {
 async function runCheck(date, meal, send = true) {
   const zeros = await findConsecutiveZeros(date, meal);
   const email = buildEmail(date, zeros);
-  if (send && zeros.length) await sendEmail(email.subject, email.text);
+  if (send && zeros.length) await sendEmail(email.subject, email.text, email.html);
   console.log('[feeding] ' + date + ' ' + meal + ': ' + zeros.length + ' dog(s) flagged' + (send && zeros.length ? ', email sent' : ''));
   return { date, meal, zeros, email: zeros.length ? email : null };
 }
