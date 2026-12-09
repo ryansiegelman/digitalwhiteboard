@@ -4,6 +4,7 @@
 const express = require('express');
 const axios = require('axios');
 const cors = require('cors');
+const { startFeedingAlerts, registerFeedingRoutes } = require('./feedingAlerts');
 
 const app = express();
 
@@ -208,9 +209,13 @@ app.get('/debug-bof', async (req, res) => {
   }
 });
 
+// ---------- Feeding alerts ----------
+registerFeedingRoutes(app);
+
 // ---------- Start ----------
 app.listen(PORT, () => {
   console.log('Down Dog Lodge whiteboard running on port ' + PORT);
   console.log('Gingr subdomain: ' + GINGR_SUBDOMAIN + '.gingrapp.com');
   console.log('Whiteboard key configured: ' + !!GINGR_WHITEBOARD_KEY);
+  startFeedingAlerts();
 });
