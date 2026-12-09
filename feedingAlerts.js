@@ -16,6 +16,13 @@ const axios = require('axios');
 const TZ = 'America/Los_Angeles';
 const SUB = process.env.GINGR_SUBDOMAIN || 'ddl';
 const BASE = 'https://' + SUB + '.gingrapp.com';
+Object.assign(axios.defaults.headers.common, {
+  'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+  Referer: BASE + '/auth/login',
+  Origin: BASE
+});
 const TO = process.env.FEEDING_ALERT_TO || 'rsiegelman@downdoglodge.com';
 const FROM = process.env.FEEDING_ALERT_FROM || 'DDL Feeding Alerts <onboarding@resend.dev>';
 
@@ -76,7 +83,7 @@ async function login() {
     validateStatus: () => true
   });
   storeCookies(res);
-  if (res.status >= 400) throw new Error('Gingr login failed with status ' + res.status);
+  if (res.status >= 400) throw new Error('Gingr login failed with status ' + res.status + ' (login page ' + page.status + ', csrf ' + (csrf ? 'found' : 'missing') + ', cookies ' + Object.keys(cookieJar).join('/') + '): ' + String(res.data).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 200));
 }
 
 async function getReport(date, retried) {
