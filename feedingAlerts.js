@@ -4,6 +4,7 @@
 //
 // Env vars (set on Railway):
 //   GINGR_SUBDOMAIN        e.g. ddl (already set for the whiteboard)
+//   GINGR_API_KEY          already set for the whiteboard (used for checked-in status)
 //   GINGR_BOT_USER         Gingr login (email/username) for the bot staff user
 //   GINGR_BOT_PASSWORD     that user's password
 //   RESEND_API_KEY         API key from resend.com
@@ -16,13 +17,6 @@ const axios = require('axios');
 const TZ = 'America/Los_Angeles';
 const SUB = process.env.GINGR_SUBDOMAIN || 'ddl';
 const BASE = 'https://' + SUB + '.gingrapp.com';
-Object.assign(axios.defaults.headers.common, {
-  'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
-  'Accept-Language': 'en-US,en;q=0.9',
-  Referer: BASE + '/auth/login',
-  Origin: BASE
-});
 const TO = process.env.FEEDING_ALERT_TO || 'rsiegelman@downdoglodge.com';
 const FROM = process.env.FEEDING_ALERT_FROM || 'DDL Feeding Alerts <onboarding@resend.dev>';
 
@@ -83,7 +77,7 @@ async function login() {
     validateStatus: () => true
   });
   storeCookies(res);
-  if (res.status >= 400) throw new Error('Gingr login failed with status ' + res.status + ' (login page ' + page.status + ', csrf ' + (csrf ? 'found' : 'missing') + ', cookies ' + Object.keys(cookieJar).join('/') + '): ' + String(res.data).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 200));
+  if (res.status >= 400) throw new Error('Gingr login failed with status ' + res.status);
 }
 
 async function getReport(date, retried) {
@@ -101,6 +95,46 @@ async function getReport(date, retried) {
   return getReport(date, true);
 }
 
+// ---------- Reservations (API key) ----------
+function fmtStamp(sec) {
+  const d = new Date(sec * 1000);
+  const day = d.toLocaleDateString('en-US', { timeZone: TZ, weekday: 'short', month: 'numeric', day: 'numeric', year: '2-digit' });
+  const time = d.toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }).replace(' ', '').toLowerCase();
+  return day + ' @ ' + time;
+}
+// Gingr date strings like "2026-12-14 17:30:00" are LA local time
+function laStringToSec(str) {
+  const m = String(str).match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  if (!m) return null;
+  const guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  const asLA = new Date(new Date(guess).toLocaleString('en-US', { timeZone: TZ }));
+  const asUTC = new Date(new Date(guess).toLocaleString('en-US', { timeZone: 'UTC' }));
+  return Math.round((guess + (asUTC - asLA)) / 1000);
+}
+function toSec(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (/^\d+$/.test(String(v))) return Number(v);
+  return laStringToSec(v);
+}
+
+// Animals currently checked in, with their scheduled end
+async function getCheckedIn() {
+  const key = process.env.GINGR_API_KEY;
+  if (!key) throw new Error('GINGR_API_KEY not set');
+  const body = new URLSearchParams({ key, checked_in: 'true' }).toString();
+  const r = await axios.post(BASE + '/api/v1/reservations', body, {
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000
+  });
+  if (r.data && r.data.error) throw new Error('Gingr reservations error: ' + JSON.stringify(r.data));
+  const list = r.data && r.data.data ? (Array.isArray(r.data.data) ? r.data.data : Object.values(r.data.data)) : [];
+  const byAnimal = {};
+  for (const res of list) {
+    const aid = String(res.animal_id || (res.animal && res.animal.id) || '');
+    if (aid) byAnimal[aid] = toSec(res.end_date || res.end_stamp || res.check_out_date);
+  }
+  return byAnimal;
+}
+
 // ---------- Core check ----------
 async function findConsecutiveZeros(date, meal) {
   const mk = SCHED[meal];
@@ -110,25 +144,23 @@ async function findConsecutiveZeros(date, meal) {
     const q = await getReport(d);
     for (const row of q.rows) {
       const id = row.animal_id;
-      if (!dogs[id]) {
-        dogs[id] = {
-          name: String(row.animal_name || '').trim() + ' ' + String(row.owner_last_name || '').trim(),
-          breed: String(row.breed || '').trim(),
-          meals: {},
-          all: {},
-          board: false
-        };
+      if (!dogs[id]) dogs[id] = { meals: {}, board: false };
+      const dog = dogs[id];
+      dog.name = String(row.animal_name || '').trim() + ' ' + String(row.owner_last_name || '').trim();
+      dog.breed = String(row.breed || '').trim();
+      if (/board/i.test(row.reservation_type || '')) {
+        dog.checkIn = toSec(row.check_in_stamp);
+        dog.checkOut = toSec(row.check_out_stamp);
+        if (d === date) dog.board = true;
       }
-      if (d === date && /board/i.test(row.reservation_type || '')) dogs[id].board = true;
       const a = row.administrationData || {};
       for (const k of ['1', '2', '3']) {
         const st = a[k] && a[k].report_status;
-        dogs[id].all[d + '|' + k] = st && st !== 'N/A' ? st : 'N/A';
-        if (st && st !== 'N/A') dogs[id].meals[d + '|' + k] = st; // blank / N/A skipped, does not break a streak
+        if (st && st !== 'N/A') dog.meals[d + '|' + k] = st; // blank / N/A skipped, does not break a streak
       }
     }
   }
-  const zeros = [];
+  const flagged = [];
   for (const id in dogs) {
     const dog = dogs[id];
     if (!dog.board) continue;
@@ -138,31 +170,56 @@ async function findConsecutiveZeros(date, meal) {
     const i = keys.indexOf(date + '|' + mk);
     let j = i;
     while (j > 0 && m[keys[j - 1]] === '0%') j--;
-    if (i - j >= 1) {
-      zeros.push({
-        dog: dog.name,
-        breed: dog.breed,
-        run: keys.slice(j, i + 1).map(k => { const [d, s] = k.split('|'); return niceDate(d, true) + ': ' + LABEL[s]; }),
-        days: [...new Set(keys.slice(j, i + 1).map(k => k.split('|')[0]))].map(d => ({
-          day: niceDate(d, true),
-          meals: ['1', '2', '3'].map(s => LABEL[s] + ': ' + (dog.all[d + '|' + s] || 'N/A'))
-        }))
-      });
+    if (i - j < 1) continue;
+    const streak = new Set(keys.slice(j, i + 1));
+    const firstDay = keys[j].split('|')[0];
+    const dayList = [];
+    for (let d = firstDay; d <= date; d = shiftDate(d, 1)) dayList.push(d);
+    flagged.push({
+      animalId: String(id), dog: dog.name, breed: dog.breed, checkIn: dog.checkIn, checkOut: dog.checkOut,
+      days: dayList.map(d => ({
+        date: d,
+        meals: ['1', '2', '3'].map(k => ({ label: LABEL[k], value: m[d + '|' + k] || 'N/A', red: streak.has(d + '|' + k) }))
+      }))
+    });
+  }
+  if (flagged.length) {
+    let here = {};
+    let hereOk = true;
+    try { here = await getCheckedIn(); } catch (e) { hereOk = false; console.error('[feeding] checked-in lookup failed:', e.message); }
+    for (const f of flagged) {
+      if (!hereOk) { f.status = 'UNKNOWN'; f.end = f.checkOut; continue; }
+      f.status = f.animalId in here ? 'HERE' : 'LEFT';
+      f.end = f.status === 'HERE' ? here[f.animalId] : f.checkOut;
     }
   }
-  return zeros;
+  return flagged;
 }
 
-function buildEmail(date, zeros) {
-  const blocks = zeros.map(z =>
-    z.dog + '\n' + z.breed + '\n\n' + z.days.map(d => d.day + ':\n' + d.meals.join('\n')).join('\n\n')
-  );
-  const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const html = '<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.4">' + zeros.map(z =>
-    '<p>' + esc(z.dog) + '<br>' + esc(z.breed) + '</p>' +
-    z.days.map(d => '<p><b>' + esc(d.day) + ':</b><br>' + d.meals.map(esc).join('<br>') + '</p>').join('')
-  ).join('<br>') + '</div>';
-  return { subject: 'Feeding Alert: ' + niceDate(date, false), text: blocks.join('\n\n\n'), html };
+function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+function buildEmail(date, flagged) {
+  const subject = 'Feeding Alert: ' + niceDate(date, false);
+  const htmlBlocks = [], textBlocks = [];
+  for (const f of flagged) {
+    const start = f.checkIn ? fmtStamp(f.checkIn) : 'Unknown';
+    const end = f.end ? fmtStamp(f.end) : 'Unknown';
+    let h = '<p style="margin:0 0 12px 0"><b>' + esc(f.dog) + '</b><br>' + esc(f.breed) + '</p>' +
+      '<p style="margin:0 0 12px 0">Boarding Start: ' + esc(start) + '<br>Boarding End: ' + esc(end) + '<br>Status: ' + f.status + '</p>';
+    let t = f.dog + '\n' + f.breed + '\n\nBoarding Start: ' + start + '\nBoarding End: ' + end + '\nStatus: ' + f.status;
+    for (const d of f.days) {
+      h += '<p style="margin:0 0 12px 0"><b>' + niceDate(d.date, true) + ':</b><br>' +
+        d.meals.map(x => x.red
+          ? '<span style="color:#d00000;font-weight:bold">' + x.label + ': ' + esc(x.value) + '</span>'
+          : x.label + ': ' + esc(x.value)).join('<br>') + '</p>';
+      t += '\n\n' + niceDate(d.date, true) + ':\n\n' + d.meals.map(x => x.label + ': ' + x.value).join('\n');
+    }
+    htmlBlocks.push(h);
+    textBlocks.push(t);
+  }
+  const html = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.4">' +
+    htmlBlocks.join('<hr style="border:none;border-top:1px solid #ccc;margin:20px 0">') + '</div>';
+  return { subject, html, text: textBlocks.join('\n\n\n') };
 }
 
 async function sendEmail(subject, text, html) {
