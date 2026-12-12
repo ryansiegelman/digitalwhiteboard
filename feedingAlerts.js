@@ -143,6 +143,18 @@ async function getCheckedIn() {
 }
 
 // ---------- Core check ----------
+// Rough meal times, used to tell "dog was here but no entry" (N/A) from
+// "dog not here yet / already gone / meal hasn't happened" (---)
+const MEAL_TIME = { '1': '08:00', '2': '12:00', '3': '16:00' };
+// N/A = no feeding scheduled for that meal, or here but nothing entered
+function wasHereFor(dog, d, k) {
+  if (dog.sched && !dog.sched.includes(k)) return true;
+  const t = laStringToSec(d + ' ' + MEAL_TIME[k]);
+  if (t === null || t > Date.now() / 1000) return false;
+  if (dog.checkIn && dog.checkIn > t) return false;
+  if (dog.checkOut && dog.checkOut < t) return false;
+  return true;
+}
 async function findConsecutiveZeros(date, meal) {
   const mk = SCHED[meal];
   const days = [shiftDate(date, -3), shiftDate(date, -2), shiftDate(date, -1), date];
@@ -158,6 +170,7 @@ async function findConsecutiveZeros(date, meal) {
       if (/board/i.test(row.reservation_type || '')) {
         dog.checkIn = toSec(row.check_in_stamp);
         dog.checkOut = toSec(row.check_out_stamp);
+        dog.sched = Object.keys(((row.feedingScheduleData || {}).feedingSchedules) || {});
         if (d === date) dog.board = true;
       }
       const a = row.administrationData || {};
@@ -186,7 +199,7 @@ async function findConsecutiveZeros(date, meal) {
       animalId: String(id), dog: dog.name, breed: dog.breed, checkIn: dog.checkIn, checkOut: dog.checkOut,
       days: dayList.map(d => ({
         date: d,
-        meals: ['1', '2', '3'].map(k => ({ label: LABEL[k], value: m[d + '|' + k] || 'N/A', red: streak.has(d + '|' + k) }))
+        meals: ['1', '2', '3'].map(k => ({ label: LABEL[k], value: m[d + '|' + k] || (wasHereFor(dog, d, k) ? 'N/A' : '---'), red: streak.has(d + '|' + k) }))
       }))
     });
   }
@@ -196,8 +209,8 @@ async function findConsecutiveZeros(date, meal) {
     try { here = await getCheckedIn(); } catch (e) { hereOk = false; console.error('[feeding] checked-in lookup failed:', e.message); }
     for (const f of flagged) {
       if (!hereOk) { f.status = 'UNKNOWN'; f.end = f.checkOut; continue; }
-      f.status = f.animalId in here ? 'HERE' : 'LEFT';
-      f.end = f.status === 'HERE' ? here[f.animalId] : f.checkOut;
+      f.status = f.animalId in here ? 'DDL' : 'HOME';
+      f.end = f.status === 'DDL' ? here[f.animalId] : f.checkOut;
     }
   }
   return flagged;
@@ -205,21 +218,25 @@ async function findConsecutiveZeros(date, meal) {
 
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
-function buildEmail(date, flagged) {
-  const subject = 'Feeding Alert: ' + niceDate(date, false);
+const SUBJECT_MEAL = { AM: 'AM', LUNCH: 'Lunch', PM: 'PM' };
+function buildEmail(date, flagged, meal) {
+  const subject = 'Feeding Alert: ' + niceDate(date, false) + (meal ? ' (' + SUBJECT_MEAL[meal] + ')' : '');
   const htmlBlocks = [], textBlocks = [];
   for (const f of flagged) {
     const start = f.checkIn ? fmtStamp(f.checkIn) : 'Unknown';
     const end = f.end ? fmtStamp(f.end) : 'Unknown';
-    let h = '<p style="margin:0 0 12px 0"><b>' + esc(f.dog) + '</b><br>' + esc(f.breed) + '</p>' +
-      '<p style="margin:0 0 12px 0">Boarding Start: ' + esc(start) + '<br>Boarding End: ' + esc(end) + '<br>Status: ' + f.status + '</p>';
-    let t = f.dog + '\n' + f.breed + '\n\nBoarding Start: ' + start + '\nBoarding End: ' + end + '\nStatus: ' + f.status;
+    const label = (k, v) => '<b>' + k + ':</b><br>' + esc(v);
+    let h = '<p style="margin:0 0 14px 0"><b>' + esc(f.dog) + '</b><br>' + esc(f.breed) + '</p>' +
+      '<p style="margin:0 0 14px 0">' + label('Boarding Start', start) + '</p>' +
+      '<p style="margin:0 0 14px 0">' + label('Boarding End', end) + '</p>' +
+      '<p style="margin:0 0 14px 0">' + label('Status', f.status) + '</p>';
+    let t = f.dog + '\n' + f.breed + '\n\nBoarding Start:\n' + start + '\n\nBoarding End:\n' + end + '\n\nStatus:\n' + f.status;
     for (const d of f.days) {
-      h += '<p style="margin:0 0 12px 0"><b>' + niceDate(d.date, true) + ':</b><br>' +
+      h += '<p style="margin:0 0 14px 0"><b>' + niceDate(d.date, true) + ':</b><br>' +
         d.meals.map(x => x.red
-          ? '<span style="color:#d00000;font-weight:bold">' + x.label + ': ' + esc(x.value) + '</span>'
+          ? '<span style="color:#ff0000">' + x.label + ': ' + esc(x.value) + '</span>'
           : x.label + ': ' + esc(x.value)).join('<br>') + '</p>';
-      t += '\n\n' + niceDate(d.date, true) + ':\n\n' + d.meals.map(x => x.label + ': ' + x.value).join('\n');
+      t += '\n\n' + niceDate(d.date, true) + ':\n' + d.meals.map(x => x.label + ': ' + x.value).join('\n');
     }
     htmlBlocks.push(h);
     textBlocks.push(t);
@@ -239,7 +256,7 @@ async function sendEmail(subject, text, html) {
 
 async function runCheck(date, meal, send = true) {
   const zeros = await findConsecutiveZeros(date, meal);
-  const email = buildEmail(date, zeros);
+  const email = buildEmail(date, zeros, meal);
   if (send && zeros.length) await sendEmail(email.subject, email.text, email.html);
   console.log('[feeding] ' + date + ' ' + meal + ': ' + zeros.length + ' dog(s) flagged' + (send && zeros.length ? ', email sent' : ''));
   return { date, meal, zeros, email: zeros.length ? email : null };
