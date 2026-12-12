@@ -5,6 +5,7 @@ const express = require('express');
 const axios = require('axios');
 const cors = require('cors');
 const { startFeedingAlerts, registerFeedingRoutes } = require('./feedingAlerts');
+const { startStaffingLog, registerStaffingRoutes } = require('./staffingLog');
 
 const app = express();
 
@@ -211,6 +212,7 @@ app.get('/debug-bof', async (req, res) => {
 
 // ---------- Feeding alerts ----------
 registerFeedingRoutes(app);
+registerStaffingRoutes(app);
 
 // ---------- Start ----------
 app.listen(PORT, () => {
@@ -218,4 +220,5 @@ app.listen(PORT, () => {
   console.log('Gingr subdomain: ' + GINGR_SUBDOMAIN + '.gingrapp.com');
   console.log('Whiteboard key configured: ' + !!GINGR_WHITEBOARD_KEY);
   startFeedingAlerts();
+  startStaffingLog();
 });
