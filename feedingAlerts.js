@@ -322,7 +322,7 @@ async function sendEmail(subject, text, html, to) {
   const key = process.env.RESEND_API_KEY;
   if (!key) throw new Error('RESEND_API_KEY not set');
   const list = to && to.length ? to : [TO];
-  const post = (recips) => axios.post('https://api.resend.com/emails', Object.assign({ from: FROM, to: recips, subject, text }, html ? { html } : {}), {
+  const post = (recips) => axios.post('https://api.resend.com/emails', Object.assign({ from: FROM, to: recips, reply_to: TO, subject, text }, html ? { html } : {}), {
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }
   });
   try {
@@ -375,6 +375,19 @@ function registerFeedingRoutes(app) {
   app.get('/feeding-check', async (req, res) => {
     const token = process.env.FEEDING_CHECK_TOKEN;
     if (!token || req.query.token !== token) return res.status(403).json({ error: 'forbidden' });
+    if (req.query.test === '1') {
+      try {
+        const today = laParts().date, yday = shiftDate(today, -1);
+        const sups = await getSups([yday, today]);
+        const sample = [{ dog: 'Cheddar Siegelman', breed: 'Vizsla', checkIn: null, end: null, status: 'DDL', days: [
+          { date: yday, meals: [{ label: 'AM', value: '100%' }, { label: 'LUNCH', value: 'N/A' }, { label: 'PM', value: '0%', red: true }] },
+          { date: today, meals: [{ label: 'AM', value: '0%', red: true }, { label: 'LUNCH', value: '---' }, { label: 'PM', value: '---' }] }
+        ] }];
+        const email = buildEmail(today, sample, 'AM', sups);
+        const sent = await sendEmail('TEST ' + email.subject, email.text, email.html, [TO]);
+        return res.json({ ok: true, from: FROM, to: [TO], sent, sups });
+      } catch (err) { return res.status(500).json({ error: err.message, detail: err.response && err.response.data }); }
+    }
     if (req.query.sups) {
       try {
         const d = req.query.sups;
