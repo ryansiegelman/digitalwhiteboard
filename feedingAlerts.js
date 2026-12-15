@@ -310,12 +310,33 @@ function buildEmail(date, flagged, meal, sups) {
   return { subject, html, text: textBlocks.join('\n\n\n') };
 }
 
-async function sendEmail(subject, text, html) {
+// Managers by day of the alert date (LA): weekdays Dany + Patty, weekends Alex. Ryan always.
+const WEEKDAY_TO = (process.env.FEEDING_ALERT_WEEKDAY || 'dvelasquez@downdoglodge.com,pchiguila@downdoglodge.com').split(',').map(x => x.trim()).filter(Boolean);
+const WEEKEND_TO = (process.env.FEEDING_ALERT_WEEKEND || 'alexmholz@gmail.com').split(',').map(x => x.trim()).filter(Boolean);
+function recipientsFor(date) {
+  const dow = new Date(date + 'T12:00:00Z').getUTCDay(); // 0 Sun .. 6 Sat
+  return [TO].concat(dow === 0 || dow === 6 ? WEEKEND_TO : WEEKDAY_TO);
+}
+
+async function sendEmail(subject, text, html, to) {
   const key = process.env.RESEND_API_KEY;
   if (!key) throw new Error('RESEND_API_KEY not set');
-  await axios.post('https://api.resend.com/emails', Object.assign({ from: FROM, to: [TO], subject, text }, html ? { html } : {}), {
+  const list = to && to.length ? to : [TO];
+  const post = (recips) => axios.post('https://api.resend.com/emails', Object.assign({ from: FROM, to: recips, subject, text }, html ? { html } : {}), {
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }
   });
+  try {
+    await post(list);
+  } catch (e) {
+    // If Resend refuses the managers (e.g. sender domain not verified yet), still get it to Ryan
+    if (list.length > 1 && e.response && e.response.status >= 400 && e.response.status < 500) {
+      console.error('[feeding] send to managers refused (' + e.response.status + '): ' + JSON.stringify(e.response.data) + '; sending to Ryan only');
+      await post([TO]);
+      return { managers: false, error: e.response.data };
+    }
+    throw e;
+  }
+  return { managers: list.length > 1 };
 }
 
 async function runCheck(date, meal, send = true) {
@@ -323,9 +344,10 @@ async function runCheck(date, meal, send = true) {
   const days = [...new Set(zeros.flatMap(z => z.days.map(d => d.date)))];
   const sups = zeros.length ? await getSups(days) : {};
   const email = buildEmail(date, zeros, meal, sups);
-  if (send && zeros.length) await sendEmail(email.subject, email.text, email.html);
+  let sent = null;
+  if (send && zeros.length) sent = await sendEmail(email.subject, email.text, email.html, recipientsFor(date));
   console.log('[feeding] ' + date + ' ' + meal + ': ' + zeros.length + ' dog(s) flagged' + (send && zeros.length ? ', email sent' : ''));
-  return { date, meal, zeros, email: zeros.length ? email : null };
+  return { date, meal, zeros, to: recipientsFor(date), sent, email: zeros.length ? email : null };
 }
 
 // ---------- Scheduler ----------
@@ -374,4 +396,4 @@ function registerFeedingRoutes(app) {
   });
 }
 
-module.exports = { startFeedingAlerts, registerFeedingRoutes, findConsecutiveZeros, buildEmail, getSups };
+module.exports = { startFeedingAlerts, registerFeedingRoutes, findConsecutiveZeros, buildEmail, getSups, recipientsFor };
