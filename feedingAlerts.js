@@ -313,9 +313,13 @@ function buildEmail(date, flagged, meal, sups) {
 // Managers by day of the alert date (LA): weekdays Dany + Patty, weekends Alex. Ryan always.
 const WEEKDAY_TO = (process.env.FEEDING_ALERT_WEEKDAY || 'dvelasquez@downdoglodge.com,pchiguila@downdoglodge.com').split(',').map(x => x.trim()).filter(Boolean);
 const WEEKEND_TO = (process.env.FEEDING_ALERT_WEEKEND || 'alexmholz@gmail.com').split(',').map(x => x.trim()).filter(Boolean);
-function recipientsFor(date) {
+// Sunday PM also goes to Dany (heads up before the week starts)
+const SUNDAY_PM_TO = (process.env.FEEDING_ALERT_SUNDAY_PM || 'dvelasquez@downdoglodge.com').split(',').map(x => x.trim()).filter(Boolean);
+function recipientsFor(date, meal) {
   const dow = new Date(date + 'T12:00:00Z').getUTCDay(); // 0 Sun .. 6 Sat
-  return [TO].concat(dow === 0 || dow === 6 ? WEEKEND_TO : WEEKDAY_TO);
+  const list = [TO].concat(dow === 0 || dow === 6 ? WEEKEND_TO : WEEKDAY_TO);
+  if (dow === 0 && meal === 'PM') for (const e of SUNDAY_PM_TO) if (!list.includes(e)) list.push(e);
+  return list;
 }
 
 async function sendEmail(subject, text, html, to) {
@@ -345,9 +349,9 @@ async function runCheck(date, meal, send = true) {
   const sups = zeros.length ? await getSups(days) : {};
   const email = buildEmail(date, zeros, meal, sups);
   let sent = null;
-  if (send && zeros.length) sent = await sendEmail(email.subject, email.text, email.html, recipientsFor(date));
+  if (send && zeros.length) sent = await sendEmail(email.subject, email.text, email.html, recipientsFor(date, meal));
   console.log('[feeding] ' + date + ' ' + meal + ': ' + zeros.length + ' dog(s) flagged' + (send && zeros.length ? ', email sent' : ''));
-  return { date, meal, zeros, to: recipientsFor(date), sent, email: zeros.length ? email : null };
+  return { date, meal, zeros, to: recipientsFor(date, meal), sent, email: zeros.length ? email : null };
 }
 
 // ---------- Scheduler ----------
