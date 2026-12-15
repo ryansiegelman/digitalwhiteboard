@@ -152,7 +152,7 @@ async function gingrOccupancy(from, to) {
 }
 
 // ---------- Homebase: scheduled hours (read only API) ----------
-const HB_BASE = 'https://api.joinhomebase.com';
+const HB_BASE = process.env.HOMEBASE_API_BASE || 'https://app.joinhomebase.com/api/public';
 function hbHeaders() {
   return { Authorization: 'Bearer ' + process.env.HOMEBASE_API_KEY, Accept: 'application/vnd.homebase-v1+json' };
 }
@@ -175,6 +175,14 @@ async function hbLocationId() {
   if (match) return match.uuid || match.id;
   throw new Error('Homebase: could not pick a location (' + locs.map(l => l.name).join(', ') + '); set HOMEBASE_LOCATION_ID');
 }
+// LA midnight for a YYYY-MM-DD date, as ISO 8601 with offset (handles PST/PDT)
+function laMidnightIso(d) {
+  const probe = new Date(d + 'T12:00:00Z');
+  const asLA = new Date(probe.toLocaleString('en-US', { timeZone: TZ }));
+  const asUTC = new Date(probe.toLocaleString('en-US', { timeZone: 'UTC' }));
+  const offH = Math.round((asUTC - asLA) / 36e5);
+  return d + 'T00:00:00-' + String(offH).padStart(2, '0') + ':00';
+}
 function laDateOf(iso) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso));
 }
@@ -190,13 +198,14 @@ function shiftHours(s) {
 async function homebaseSchedule(from, to) {
   const loc = await hbLocationId();
   const shifts = await hbGetAll('/locations/' + loc + '/shifts', {
-    start_date: from, end_date: addDays(to, 1), open: false, with_note: false, date_filter: 'start_at'
+    start_date: laMidnightIso(from), end_date: laMidnightIso(addDays(to, 1)), open: false, with_note: false, date_filter: 'start_at'
   });
   const out = {};
   for (let d = from; d <= to; d = addDays(d, 1)) out[d] = { hours: 0, shifts: 0 };
   for (const s of shifts) {
     if (!s.start_at || !s.end_at) continue;
     if (s.open === true || (!s.user_id && !s.user)) continue; // skip open (unassigned) shifts
+    if (s.scheduled === false) continue; // skip unscheduled clock-ins, only count the schedule
     const d = laDateOf(s.start_at);
     if (!out[d]) continue;
     out[d].hours += shiftHours(s);
@@ -306,7 +315,9 @@ function registerStaffingRoutes(app) {
       }
       if (req.query.homebase === '1') {
         const t = laNow().date;
-        return res.json(await homebaseSchedule(t, addDays(t, 3)));
+        const from = req.query.from || t;
+        const to = req.query.to || addDays(from, 3);
+        return res.json(await homebaseSchedule(from, to));
       }
       res.json(Object.assign({ header: HEADER }, await runStaffingLog(req.query.write === '1')));
     } catch (e) {
