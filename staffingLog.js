@@ -327,4 +327,4 @@ function registerStaffingRoutes(app) {
   });
 }
 
-module.exports = { startStaffingLog, registerStaffingRoutes, parseOccupancy, summarize, buildRows };
+module.exports = { startStaffingLog, registerStaffingRoutes, parseOccupancy, summarize, buildRows, hbGetAll, hbLocationId, laMidnightIso, laDateOf, addDays };

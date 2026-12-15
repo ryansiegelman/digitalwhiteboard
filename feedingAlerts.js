@@ -216,10 +216,71 @@ async function findConsecutiveZeros(date, meal) {
   return flagged;
 }
 
+
+// ---------- Supervisors from Homebase (read only) ----------
+function hbRole(s) {
+  const parts = [s.role, s.role_name, s.job_name, s.position, s.department, s.department_name,
+    s.job && (s.job.name || s.job.role), s.role && s.role.name, s.department && s.department.name];
+  return parts.filter(x => typeof x === 'string').join(' ');
+}
+function hbFirst(s, people) {
+  const u = s.user || s.employee || {};
+  return s.first_name || u.first_name || (people[s.user_id] || '') || '';
+}
+function laHour(iso) {
+  return Number(new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: '2-digit', hour12: false }).format(new Date(iso))) % 24;
+}
+async function hbPeople(hb, loc) {
+  const map = {};
+  try {
+    const emps = await hb.hbGetAll('/locations/' + loc + '/employees', {});
+    for (const e of emps) {
+      const id = e.id || e.user_id;
+      const first = e.first_name || (e.user && e.user.first_name);
+      if (id && first) map[id] = first;
+    }
+  } catch (e) { console.error('[feeding] homebase employees:', e.message); }
+  return map;
+}
+async function hbShifts(from, to) {
+  const hb = require('./staffingLog');
+  const loc = await hb.hbLocationId();
+  const shifts = await hb.hbGetAll('/locations/' + loc + '/shifts', {
+    start_date: hb.laMidnightIso(from), end_date: hb.laMidnightIso(hb.addDays(to, 1)), open: false, with_note: false, date_filter: 'start_at'
+  });
+  return { hb, loc, shifts };
+}
+// Returns { 'YYYY-MM-DD': { am: 'Name', pm: 'Name' } } using shifts whose role mentions "sup"
+async function getSups(dates) {
+  const out = {};
+  for (const d of dates) out[d] = { am: '---', pm: '---' };
+  if (!process.env.HOMEBASE_API_KEY || !dates.length) return out;
+  try {
+    const sorted = [...dates].sort();
+    const { hb, loc, shifts } = await hbShifts(sorted[0], sorted[sorted.length - 1]);
+    const people = await hbPeople(hb, loc);
+    const am = {}, pm = {};
+    for (const s of shifts) {
+      if (!s.start_at || s.open === true || !/sup/i.test(hbRole(s))) continue;
+      const d = hb.laDateOf(s.start_at);
+      if (!out[d]) continue;
+      const name = hbFirst(s, people) || 'Unknown';
+      const bucket = laHour(s.start_at) < 12 ? am : pm;
+      (bucket[d] = bucket[d] || []).includes(name) || bucket[d].push(name);
+    }
+    for (const d of dates) {
+      if (am[d]) out[d].am = am[d].join(' & ');
+      if (pm[d]) out[d].pm = pm[d].join(' & ');
+    }
+  } catch (e) { console.error('[feeding] homebase sups:', e.message); }
+  return out;
+}
+
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
 const SUBJECT_MEAL = { AM: 'AM', LUNCH: 'Lunch', PM: 'PM' };
-function buildEmail(date, flagged, meal) {
+function buildEmail(date, flagged, meal, sups) {
+  sups = sups || {};
   const subject = 'Feeding Alert: ' + niceDate(date, false) + (meal ? ' (' + SUBJECT_MEAL[meal] + ')' : '');
   const htmlBlocks = [], textBlocks = [];
   for (const f of flagged) {
@@ -232,11 +293,14 @@ function buildEmail(date, flagged, meal) {
       '<p style="margin:0 0 14px 0">' + label('Status', f.status) + '</p>';
     let t = f.dog + '\n' + f.breed + '\n\nBoarding Start:\n' + start + '\n\nBoarding End:\n' + end + '\n\nStatus:\n' + f.status;
     for (const d of f.days) {
-      h += '<p style="margin:0 0 14px 0"><b>' + niceDate(d.date, true) + ':</b><br>' +
+      const sp = sups[d.date] || { am: '---', pm: '---' };
+      h += '<p style="margin:0 0 14px 0"><b>' + niceDate(d.date, true) + '</b><br>' +
+        '<b>AM SUP: </b>' + esc(sp.am) + '<br><b>PM SUP: </b>' + esc(sp.pm) + '</p>' +
+        '<p style="margin:0 0 14px 0">' +
         d.meals.map(x => x.red
           ? '<span style="color:#ff0000">' + x.label + ': ' + esc(x.value) + '</span>'
           : x.label + ': ' + esc(x.value)).join('<br>') + '</p>';
-      t += '\n\n' + niceDate(d.date, true) + ':\n' + d.meals.map(x => x.label + ': ' + x.value).join('\n');
+      t += '\n\n' + niceDate(d.date, true) + '\nAM SUP: ' + sp.am + '\nPM SUP: ' + sp.pm + '\n\n' + d.meals.map(x => x.label + ': ' + x.value).join('\n');
     }
     htmlBlocks.push(h);
     textBlocks.push(t);
@@ -256,7 +320,9 @@ async function sendEmail(subject, text, html) {
 
 async function runCheck(date, meal, send = true) {
   const zeros = await findConsecutiveZeros(date, meal);
-  const email = buildEmail(date, zeros, meal);
+  const days = [...new Set(zeros.flatMap(z => z.days.map(d => d.date)))];
+  const sups = zeros.length ? await getSups(days) : {};
+  const email = buildEmail(date, zeros, meal, sups);
   if (send && zeros.length) await sendEmail(email.subject, email.text, email.html);
   console.log('[feeding] ' + date + ' ' + meal + ': ' + zeros.length + ' dog(s) flagged' + (send && zeros.length ? ', email sent' : ''));
   return { date, meal, zeros, email: zeros.length ? email : null };
@@ -287,6 +353,16 @@ function registerFeedingRoutes(app) {
   app.get('/feeding-check', async (req, res) => {
     const token = process.env.FEEDING_CHECK_TOKEN;
     if (!token || req.query.token !== token) return res.status(403).json({ error: 'forbidden' });
+    if (req.query.sups) {
+      try {
+        const d = req.query.sups;
+        if (req.query.raw === '1') {
+          const { shifts } = await hbShifts(d, d);
+          return res.json(shifts.map(s => ({ role: hbRole(s), start_at: s.start_at, end_at: s.end_at, user_id: s.user_id, first_name: s.first_name, keys: Object.keys(s) })));
+        }
+        return res.json(await getSups([d]));
+      } catch (err) { return res.status(500).json({ error: err.message }); }
+    }
     const date = req.query.date || laParts().date;
     const meal = String(req.query.meal || 'AM').toUpperCase();
     if (!SCHED[meal]) return res.status(400).json({ error: 'meal must be AM, LUNCH or PM' });
@@ -298,4 +374,4 @@ function registerFeedingRoutes(app) {
   });
 }
 
-module.exports = { startFeedingAlerts, registerFeedingRoutes, findConsecutiveZeros, buildEmail };
+module.exports = { startFeedingAlerts, registerFeedingRoutes, findConsecutiveZeros, buildEmail, getSups };
