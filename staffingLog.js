@@ -1,7 +1,7 @@
 // Down Dog Lodge - Nightly staffing log
 // Every night at 6:47pm Los Angeles time:
-//   1. Gingr occupancy by hour (today .. today+3), peak and average dogs 7am to 6pm
-//   2. Homebase scheduled hours and shift count for the same 4 days (read only API key)
+//   1. Gingr occupancy by hour (today .. today+14), peak and average dogs 7am to 6pm
+//   2. Homebase scheduled hours and shift count for the same 15 days (read only API key)
 //   3. Appends one row per date to the "DDL Staffing Log" Google Sheet (append only)
 //   4. On failure: writes a "run failed: reason" row and emails "staffing log failed"
 // Read only in Gingr and Homebase. Never changes anything there.
@@ -78,6 +78,7 @@ async function sendEmail(subject, text) {
 
 const TZ = 'America/Los_Angeles';
 const RUN_AT = '18:47';
+const DAYS_AHEAD = 14; // how many days past today to log
 const HEADER = ['logged_at', 'target_date', 'weekday', 'days_out', 'booked_peak_dogs', 'booked_avg_dogs_7a_7p',
   'actual_peak_dogs', 'actual_avg_dogs_7a_7p', 'scheduled_hb_hours', 'scheduled_hb_shifts', 'notes'];
 
@@ -228,18 +229,18 @@ async function appendRows(rows) {
 // ---------- One run ----------
 async function buildRows(now = laNow()) {
   const today = now.date;
-  const dates = [0, 1, 2, 3].map(n => addDays(today, n));
+  const dates = Array.from({ length: DAYS_AHEAD + 1 }, (_, n) => addDays(today, n));
   const rows = [];
   const problems = [];
 
   let occ = null;
-  try { occ = await gingrOccupancy(dates[0], dates[3]); } catch (e) { problems.push('gingr: ' + e.message); }
+  try { occ = await gingrOccupancy(dates[0], dates[DAYS_AHEAD]); } catch (e) { problems.push('gingr: ' + e.message); }
 
   let hb = null;
   let hbNote = '';
   if (!process.env.HOMEBASE_API_KEY) hbNote = 'homebase not connected yet';
   else {
-    try { hb = await homebaseSchedule(dates[0], dates[3]); } catch (e) {
+    try { hb = await homebaseSchedule(dates[0], dates[DAYS_AHEAD]); } catch (e) {
       const status = e.response ? ' (HTTP ' + e.response.status + ')' : '';
       problems.push('homebase: ' + e.message + status);
     }
