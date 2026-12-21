@@ -287,20 +287,22 @@ function buildEmail(date, flagged, meal, sups) {
     const start = f.checkIn ? fmtStamp(f.checkIn) : 'Unknown';
     const end = f.end ? fmtStamp(f.end) : 'Unknown';
     const label = (k, v) => '<b>' + k + ':</b><br>' + esc(v);
-    let h = '<p style="margin:0 0 14px 0"><b>' + esc(f.dog) + '</b><br>' + esc(f.breed) + '</p>' +
+    let h = '<p style="margin:0 0 14px 0"><b style="font-size:18px">' + esc(f.dog) + '</b><br>' + esc(f.breed) + '</p>' +
       '<p style="margin:0 0 14px 0">' + label('Boarding Start', start) + '</p>' +
       '<p style="margin:0 0 14px 0">' + label('Boarding End', end) + '</p>' +
       '<p style="margin:0 0 14px 0">' + label('Status', f.status) + '</p>';
     let t = f.dog + '\n' + f.breed + '\n\nBoarding Start:\n' + start + '\n\nBoarding End:\n' + end + '\n\nStatus:\n' + f.status;
     for (const d of f.days) {
       const sp = sups[d.date] || { am: '---', pm: '---' };
-      h += '<p style="margin:0 0 14px 0"><b>' + niceDate(d.date, true) + '</b><br>' +
-        '<b>AM SUP: </b>' + esc(sp.am) + '<br><b>PM SUP: </b>' + esc(sp.pm) + '</p>' +
-        '<p style="margin:0 0 14px 0">' +
+      const supParts = [];
+      if (sp.am && sp.am !== '---') supParts.push(sp.am + ' AM');
+      if (sp.pm && sp.pm !== '---') supParts.push(sp.pm + ' PM');
+      const supLine = supParts.join(' + ');
+      h += '<p style="margin:0 0 14px 0"><b>' + niceDate(d.date, true) + ':' + (supLine ? ' ' : '') + '</b>' + esc(supLine) + '<br>' +
         d.meals.map(x => x.red
           ? '<span style="color:#ff0000">' + x.label + ': ' + esc(x.value) + '</span>'
           : x.label + ': ' + esc(x.value)).join('<br>') + '</p>';
-      t += '\n\n' + niceDate(d.date, true) + '\nAM SUP: ' + sp.am + '\nPM SUP: ' + sp.pm + '\n\n' + d.meals.map(x => x.label + ': ' + x.value).join('\n');
+      t += '\n\n' + niceDate(d.date, true) + ':' + (supLine ? ' ' + supLine : '') + '\n' + d.meals.map(x => x.label + ': ' + x.value).join('\n');
     }
     htmlBlocks.push(h);
     textBlocks.push(t);
