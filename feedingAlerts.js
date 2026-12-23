@@ -13,6 +13,8 @@
 //   FEEDING_CHECK_TOKEN    secret for the manual test endpoint (optional)
 
 const axios = require('axios');
+const fs = require('fs');
+const path = require('path');
 
 const TZ = 'America/Los_Angeles';
 const SUB = process.env.GINGR_SUBDOMAIN || 'ddl';
@@ -142,6 +144,37 @@ async function getCheckedIn() {
   return byAnimal;
 }
 
+// ---------- Snapshots: first value seen for each dog/day/meal (to spot amended entries) ----------
+// Gingr only keeps the latest value, so we remember what we saw first and flag later changes.
+const SNAP_FILE = process.env.FEEDING_SNAPSHOT_FILE || (fs.existsSync('/data') ? '/data/feeding-snapshots.json' : path.join(__dirname, 'feeding-snapshots.json'));
+let snaps = {};
+try { snaps = JSON.parse(fs.readFileSync(SNAP_FILE, 'utf8')); } catch (e) { snaps = {}; }
+let snapsDirty = false;
+function recordRow(d, row) {
+  const a = row.administrationData || {};
+  for (const k of ['1', '2', '3']) {
+    const st = a[k] && a[k].report_status;
+    if (!st || st === 'N/A') continue;
+    const key = d + '|' + row.animal_id + '|' + k;
+    if (!(key in snaps)) { snaps[key] = st; snapsDirty = true; }
+  }
+}
+function firstSeen(d, animalId, k) { return snaps[d + '|' + animalId + '|' + k]; }
+function saveSnaps() {
+  if (!snapsDirty) return;
+  const cutoff = shiftDate(laParts().date, -10);
+  for (const key of Object.keys(snaps)) if (key.slice(0, 10) < cutoff) delete snaps[key];
+  try { fs.writeFileSync(SNAP_FILE, JSON.stringify(snaps)); snapsDirty = false; } catch (e) { console.error('[feeding] could not save snapshots:', e.message); }
+}
+async function snapshotNow() {
+  const today = laParts().date;
+  for (const d of [shiftDate(today, -1), today]) {
+    const q = await getReport(d);
+    for (const row of q.rows || []) recordRow(d, row);
+  }
+  saveSnaps();
+}
+
 // ---------- Core check ----------
 // Rough meal times, used to tell "dog was here but no entry" (N/A) from
 // "dog not here yet / already gone / meal hasn't happened" (---)
@@ -162,6 +195,7 @@ async function findConsecutiveZeros(date, meal) {
   for (const d of days) {
     const q = await getReport(d);
     for (const row of q.rows) {
+      recordRow(d, row);
       const id = row.animal_id;
       if (!dogs[id]) dogs[id] = { meals: {}, board: false };
       const dog = dogs[id];
@@ -192,14 +226,21 @@ async function findConsecutiveZeros(date, meal) {
     while (j > 0 && m[keys[j - 1]] === '0%') j--;
     if (i - j < 1) continue;
     const streak = new Set(keys.slice(j, i + 1));
-    const firstDay = keys[j].split('|')[0];
+    const yday = shiftDate(date, -1);
+    let firstDay = keys[j].split('|')[0];
+    // Always show the previous day too, when the dog was here for any of it
+    if (firstDay > yday && ['1', '2', '3'].some(k => m[yday + '|' + k] || wasHereFor(dog, yday, k))) firstDay = yday;
     const dayList = [];
     for (let d = firstDay; d <= date; d = shiftDate(d, 1)) dayList.push(d);
     flagged.push({
       animalId: String(id), dog: dog.name, breed: dog.breed, checkIn: dog.checkIn, checkOut: dog.checkOut,
       days: dayList.map(d => ({
         date: d,
-        meals: ['1', '2', '3'].map(k => ({ label: LABEL[k], value: m[d + '|' + k] || (wasHereFor(dog, d, k) ? 'N/A' : '---'), red: streak.has(d + '|' + k) }))
+        meals: ['1', '2', '3'].map(k => {
+          const cur = m[d + '|' + k];
+          const first = firstSeen(d, id, k);
+          return { label: LABEL[k], value: cur || (wasHereFor(dog, d, k) ? 'N/A' : '---'), red: streak.has(d + '|' + k), amendedFrom: cur && first && first !== cur ? first : null };
+        })
       }))
     });
   }
@@ -213,6 +254,7 @@ async function findConsecutiveZeros(date, meal) {
       f.end = f.status === 'DDL' ? here[f.animalId] : f.checkOut;
     }
   }
+  saveSnaps();
   return flagged;
 }
 
@@ -299,10 +341,12 @@ function buildEmail(date, flagged, meal, sups) {
       if (sp.pm && sp.pm !== '---') supParts.push(sp.pm + ' PM');
       const supLine = supParts.join(' + ');
       h += '<p style="margin:0 0 14px 0"><b>' + niceDate(d.date, true) + ':' + (supLine ? ' ' : '') + '</b>' + esc(supLine) + '<br>' +
-        d.meals.map(x => x.red
-          ? '<span style="color:#ff0000">' + x.label + ': ' + esc(x.value) + '</span>'
-          : x.label + ': ' + esc(x.value)).join('<br>') + '</p>';
-      t += '\n\n' + niceDate(d.date, true) + ':' + (supLine ? ' ' + supLine : '') + '\n' + d.meals.map(x => x.label + ': ' + x.value).join('\n');
+        d.meals.map(x => x.amendedFrom
+          ? x.label + ': ' + esc(x.amendedFrom) + ' \u2192 <span style="color:#00a000;font-weight:bold">' + esc(x.value) + '</span>'
+          : x.red
+            ? '<span style="color:#ff0000">' + x.label + ': ' + esc(x.value) + '</span>'
+            : x.label + ': ' + esc(x.value)).join('<br>') + '</p>';
+      t += '\n\n' + niceDate(d.date, true) + ':' + (supLine ? ' ' + supLine : '') + '\n' + d.meals.map(x => x.label + ': ' + (x.amendedFrom ? x.amendedFrom + ' \u2192 ' + x.value + ' (amended)' : x.value)).join('\n');
     }
     htmlBlocks.push(h);
     textBlocks.push(t);
@@ -373,7 +417,10 @@ function startFeedingAlerts() {
       try { await sendEmail('Feeding Alert: check failed ' + niceDate(date, false), 'The ' + meal + ' feeding check could not run: ' + err.message); } catch (e) { console.error('[feeding] could not send failure email:', e.message); }
     }
   }, 20 * 1000);
-  console.log('[feeding] alerts scheduled for 9am, 2pm, 8pm ' + TZ);
+  const snap = () => snapshotNow().catch(e => console.error('[feeding] snapshot failed:', e.message));
+  setTimeout(snap, 30 * 1000);
+  setInterval(snap, 15 * 60 * 1000);
+  console.log('[feeding] alerts scheduled for 9am, 2pm, 8pm ' + TZ + '; snapshots every 15 min to ' + SNAP_FILE);
 }
 
 // Manual test: /feeding-check?token=XXX&date=2026-12-04&meal=AM&send=0
@@ -393,7 +440,7 @@ function registerFeedingRoutes(app) {
         const today = laParts().date, yday = shiftDate(today, -1);
         const sups = await getSups([yday, today]);
         const sample = [{ dog: 'Cheddar Siegelman', breed: 'Vizsla', checkIn: null, end: null, status: 'DDL', days: [
-          { date: yday, meals: [{ label: 'AM', value: '100%' }, { label: 'LUNCH', value: 'N/A' }, { label: 'PM', value: '0%', red: true }] },
+          { date: yday, meals: [{ label: 'AM', value: '75%', amendedFrom: '0%' }, { label: 'LUNCH', value: 'N/A' }, { label: 'PM', value: '0%', red: true }] },
           { date: today, meals: [{ label: 'AM', value: '0%', red: true }, { label: 'LUNCH', value: '---' }, { label: 'PM', value: '---' }] }
         ] }];
         const email = buildEmail(today, sample, 'AM', sups);
