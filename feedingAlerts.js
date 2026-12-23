@@ -332,7 +332,7 @@ function buildEmail(date, flagged, meal, sups) {
     let h = '<p style="margin:0 0 14px 0"><b style="font-size:18px">' + esc(f.dog) + '</b><br>' + esc(f.breed) + '</p>' +
       '<p style="margin:0 0 14px 0">' + label('Boarding Start', start) + '</p>' +
       '<p style="margin:0 0 14px 0">' + label('Boarding End', end) + '</p>' +
-      '<p style="margin:0 0 14px 0">' + label('Status', f.status) + '</p>';
+      '<p style="margin:0 0 14px 0"><b>Status:</b><br>' + (f.status === 'DDL' ? '<span style="color:#00a000;font-weight:bold">DDL</span>' : f.status === 'HOME' ? '<span style="color:#ff0000;font-weight:bold">HOME</span>' : esc(f.status)) + '</p>';
     let t = f.dog + '\n' + f.breed + '\n\nBoarding Start:\n' + start + '\n\nBoarding End:\n' + end + '\n\nStatus:\n' + f.status;
     for (const d of f.days) {
       const sp = sups[d.date] || { am: '---', pm: '---' };
@@ -352,7 +352,7 @@ function buildEmail(date, flagged, meal, sups) {
     textBlocks.push(t);
   }
   const html = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.4">' +
-    htmlBlocks.join('<hr style="border:none;border-top:1px solid #ccc;margin:20px 0">') + '</div>';
+    htmlBlocks.join('<hr style="border:none;border-top:4px solid #333;margin:28px 0">') + '</div>';
   return { subject, html, text: textBlocks.join('\n\n\n') };
 }
 
