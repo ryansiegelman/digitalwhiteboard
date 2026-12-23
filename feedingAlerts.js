@@ -393,11 +393,13 @@ async function sendEmail(subject, text, html, to) {
   return { managers: list.length > 1 };
 }
 
-async function runCheck(date, meal, send = true) {
+async function runCheck(date, meal, send = true, updated = false) {
   const zeros = await findConsecutiveZeros(date, meal);
   const days = [...new Set(zeros.flatMap(z => z.days.map(d => d.date)))];
   const sups = zeros.length ? await getSups(days) : {};
   const email = buildEmail(date, zeros, meal, sups);
+  // A resend gets its own subject so Gmail starts a new thread instead of hiding repeated text
+  if (updated) email.subject = email.subject.replace(/\)$/, ', Updated)');
   let sent = null;
   if (send && zeros.length) sent = await sendEmail(email.subject, email.text, email.html, recipientsFor(date, meal));
   console.log('[feeding] ' + date + ' ' + meal + ': ' + zeros.length + ' dog(s) flagged' + (send && zeros.length ? ', email sent' : ''));
@@ -480,7 +482,7 @@ function registerFeedingRoutes(app) {
     const meal = String(req.query.meal || 'AM').toUpperCase();
     if (!SCHED[meal]) return res.status(400).json({ error: 'meal must be AM, LUNCH or PM' });
     try {
-      res.json(await runCheck(date, meal, req.query.send === '1'));
+      res.json(await runCheck(date, meal, req.query.send === '1', req.query.updated === '1'));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
