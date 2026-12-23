@@ -166,6 +166,10 @@ function saveSnaps() {
   for (const key of Object.keys(snaps)) if (key.slice(0, 10) < cutoff) delete snaps[key];
   try { fs.writeFileSync(SNAP_FILE, JSON.stringify(snaps)); snapsDirty = false; } catch (e) { console.error('[feeding] could not save snapshots:', e.message); }
 }
+// Railway stops the old copy on each deploy (SIGTERM). Save and exit cleanly so it isn't reported as a crash.
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => { try { snapsDirty = true; saveSnaps(); } catch (e) {} process.exit(0); });
+}
 async function snapshotNow() {
   const today = laParts().date;
   for (const d of [shiftDate(today, -1), today]) {
