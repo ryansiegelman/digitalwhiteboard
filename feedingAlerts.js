@@ -453,6 +453,9 @@ function registerFeedingRoutes(app) {
         const sample = [{ dog: 'Cheddar Siegelman', breed: 'Vizsla', checkIn: null, end: null, status: 'DDL', days: [
           { date: yday, meals: [{ label: 'AM', value: '75%', amendedFrom: '0%' }, { label: 'LUNCH', value: 'N/A' }, { label: 'PM', value: '0%', red: true }] },
           { date: today, meals: [{ label: 'AM', value: '0%', red: true }, { label: 'LUNCH', value: '---' }, { label: 'PM', value: '---' }] }
+        ] }, { dog: 'Timothy Siegelman', breed: 'Mixed Breed', checkIn: null, end: null, status: 'HOME', days: [
+          { date: yday, meals: [{ label: 'AM', value: '100%' }, { label: 'LUNCH', value: 'N/A' }, { label: 'PM', value: '0%', red: true }] },
+          { date: today, meals: [{ label: 'AM', value: '0%', red: true }, { label: 'LUNCH', value: '---' }, { label: 'PM', value: '---' }] }
         ] }];
         const email = buildEmail(today, sample, 'AM', sups);
         const sent = await sendEmail('TEST ' + email.subject, email.text, email.html, [TO]);
