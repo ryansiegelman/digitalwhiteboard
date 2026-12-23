@@ -428,6 +428,17 @@ function registerFeedingRoutes(app) {
   app.get('/feeding-check', async (req, res) => {
     const token = process.env.FEEDING_CHECK_TOKEN;
     if (!token || req.query.token !== token) return res.status(403).json({ error: 'forbidden' });
+    // Load known original values (e.g. from a supervisor recap): seed=2026-12-22|5916|1|0%,...
+    if (req.query.seed) {
+      const set = {};
+      for (const part of String(req.query.seed).split(',')) {
+        const [d, id, k, v] = part.split('|');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '') || !/^\d+$/.test(id || '') || !['1', '2', '3'].includes(k) || !/^\d+%$/.test(v || '')) continue;
+        snaps[d + '|' + id + '|' + k] = v; set[d + '|' + id + '|' + k] = v; snapsDirty = true;
+      }
+      saveSnaps();
+      return res.json({ ok: true, set });
+    }
     if (req.query.rawdog) {
       try {
         const q = await getReport(req.query.date || laParts().date);
