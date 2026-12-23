@@ -381,6 +381,13 @@ function registerFeedingRoutes(app) {
   app.get('/feeding-check', async (req, res) => {
     const token = process.env.FEEDING_CHECK_TOKEN;
     if (!token || req.query.token !== token) return res.status(403).json({ error: 'forbidden' });
+    if (req.query.rawdog) {
+      try {
+        const q = await getReport(req.query.date || laParts().date);
+        const name = String(req.query.rawdog).toLowerCase();
+        return res.json((q.rows || []).filter(r => String(r.animal_name || '').toLowerCase().includes(name)));
+      } catch (err) { return res.status(500).json({ error: err.message }); }
+    }
     if (req.query.test === '1') {
       try {
         const today = laParts().date, yday = shiftDate(today, -1);
